@@ -1,37 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { SiteChrome } from "@/components/SiteChrome";
 import { StatusBoard } from "@/components/StatusBoard";
 import type { AppState } from "@/lib/types";
 import { POSITION_MAP } from "@/lib/positions";
 
-const STORAGE_KEY = "banhui-voter-id";
-
 export default function VotePage() {
   const [state, setState] = useState<AppState | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [classmateId, setClassmateId] = useState<number | "">("");
+  const [voteCode, setVoteCode] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async (id?: number) => {
-    const q = id ? `?classmateId=${id}` : "";
-    const res = await fetch(`/api/state${q}`, { cache: "no-store" });
+  const load = useCallback(async () => {
+    const res = await fetch("/api/state", { cache: "no-store" });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "無法載入");
     setState(data);
   }, []);
 
   useEffect(() => {
-    const saved = Number(localStorage.getItem(STORAGE_KEY) || 0);
-    if (saved) setClassmateId(saved);
-    load(saved || undefined).catch((e) => setError(e.message));
-    const t = setInterval(() => {
-      const id = Number(localStorage.getItem(STORAGE_KEY) || 0);
-      load(id || undefined).catch(() => {});
-    }, 5000);
+    load().catch((e) => setError(e.message));
+    const t = setInterval(() => load().catch(() => {}), 5000);
     return () => clearInterval(t);
   }, [load]);
 
@@ -39,18 +31,34 @@ export default function VotePage() {
     ? POSITION_MAP[state.openPosition].seats
     : 0;
 
-  const me = useMemo(
-    () => state?.classmates.find((c) => c.id === classmateId),
-    [state, classmateId],
-  );
-
-  function pickIdentity(id: number) {
-    setClassmateId(id);
-    localStorage.setItem(STORAGE_KEY, String(id));
-    setSelected([]);
-    setMessage("");
+  async function loginWithCode() {
+    setBusy(true);
     setError("");
-    load(id).catch((e) => setError(e.message));
+    setMessage("");
+    try {
+      const res = await fetch("/api/voter/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: voteCode }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "登入失敗");
+      setVoteCode("");
+      setSelected([]);
+      setMessage(`已確認身份：${data.voter.name}`);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "登入失敗");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function logoutVoter() {
+    await fetch("/api/voter/logout", { method: "POST" });
+    setSelected([]);
+    setMessage("已登出投票身份");
+    await load();
   }
 
   function toggleCandidate(id: number) {
@@ -62,7 +70,7 @@ export default function VotePage() {
   }
 
   async function submitVote() {
-    if (!state?.openPosition || !classmateId) return;
+    if (!state?.openPosition || !state.voter) return;
     setBusy(true);
     setError("");
     setMessage("");
@@ -71,7 +79,6 @@ export default function VotePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          classmateId,
           positionKey: state.openPosition,
           candidateIds: selected,
         }),
@@ -80,13 +87,17 @@ export default function VotePage() {
       if (!res.ok) throw new Error(data.error || "投票失敗");
       setMessage("投票成功，感謝參與！");
       setSelected([]);
-      await load(Number(classmateId));
+      await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "投票失敗");
     } finally {
       setBusy(false);
     }
   }
+
+  const me = state?.voter ?? null;
+  const electedSelf =
+    me && state ? state.elected.some((e) => e.classmate_id === me.id) : false;
 
   return (
     <SiteChrome title="同學投票">
@@ -108,48 +119,54 @@ export default function VotePage() {
           <StatusBoard state={state} />
 
           <section className="panel rounded-3xl p-5 sm:p-6 fade-up">
-            <h2 className="brand-serif text-2xl text-[var(--jade-deep)]">選擇身份</h2>
+            <h2 className="brand-serif text-2xl text-[var(--jade-deep)]">
+              輸入個人投票碼
+            </h2>
             <p className="mt-2 text-sm text-[var(--ink-soft)]">
-              請點選自己的姓名／編號。每位同學每個職位只能投一次。
+              請輸入管理員發給你的個人投票碼（不是學號／編號）。每位同學每個職位只能投一次。
             </p>
-            {state.classmates.length === 0 ? (
-              <p className="mt-4 text-sm text-[var(--ink-soft)]">
-                尚未匯入同學名單，請管理員先設置。
-              </p>
+            {me ? (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white/55 px-4 py-3">
+                <p className="text-sm">
+                  目前身份：
+                  <span className="ml-1 font-medium">
+                    {me.name} #{me.code}
+                  </span>
+                  {electedSelf && (
+                    <span className="ml-2 text-[var(--ink-soft)]">（已當選）</span>
+                  )}
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-ghost px-3 py-1.5 text-sm"
+                  onClick={logoutVoter}
+                >
+                  更換身份
+                </button>
+              </div>
             ) : (
-              <div className="mt-4 grid max-h-64 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3 md:grid-cols-4">
-                {state.classmates.map((c) => {
-                  const elected = state.elected.some(
-                    (e) => e.classmate_id === c.id,
-                  );
-                  const active = classmateId === c.id;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      disabled={elected}
-                      onClick={() => pickIdentity(c.id)}
-                      className={`rounded-xl px-3 py-2 text-left text-sm transition ${
-                        active
-                          ? "bg-[var(--jade)] text-white"
-                          : elected
-                            ? "cursor-not-allowed bg-white/30 text-gray-400"
-                            : "bg-white/55 hover:bg-white/80"
-                      }`}
-                    >
-                      <span className="block font-medium">{c.name}</span>
-                      <span className="opacity-80">#{c.code}</span>
-                      {elected && (
-                        <span className="mt-1 block text-xs">已當選</span>
-                      )}
-                    </button>
-                  );
-                })}
+              <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+                <input
+                  className="w-full rounded-2xl border border-[rgba(31,111,91,0.2)] bg-white/70 px-4 py-3 font-mono tracking-widest outline-none focus:ring-2 focus:ring-[var(--jade)]"
+                  placeholder="輸入 8 碼投票碼"
+                  value={voteCode}
+                  autoComplete="one-time-code"
+                  onChange={(e) => setVoteCode(e.target.value.toUpperCase())}
+                  onKeyDown={(e) => e.key === "Enter" && voteCode && loginWithCode()}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary shrink-0"
+                  disabled={busy || !voteCode.trim()}
+                  onClick={loginWithCode}
+                >
+                  確認身份
+                </button>
               </div>
             )}
           </section>
 
-          {me && state.openPosition && (
+          {me && !electedSelf && state.openPosition && (
             <section className="panel rounded-3xl p-5 sm:p-6 fade-up">
               <h2 className="brand-serif text-2xl text-[var(--jade-deep)]">
                 投票：{POSITION_MAP[state.openPosition].label}
@@ -206,6 +223,12 @@ export default function VotePage() {
                 </>
               )}
             </section>
+          )}
+
+          {me && electedSelf && (
+            <p className="rounded-2xl bg-white/50 px-4 py-3 text-sm text-[var(--ink-soft)]">
+              你已當選其他職位，無需再投票。
+            </p>
           )}
 
           {state.openPosition &&

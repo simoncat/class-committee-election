@@ -6,12 +6,17 @@ import {
   type PositionStatus,
   parsePreferenceList,
 } from "./positions";
+import { generateVoteCode, normalizeVoteCode } from "./vote-codes";
 
 export type Classmate = {
   id: number;
   name: string;
   code: string;
   preferences: PositionKey[];
+};
+
+export type ClassmateAdmin = Classmate & {
+  voteCode: string;
 };
 
 export type ElectedRow = {
@@ -52,6 +57,107 @@ export async function listClassmates(): Promise<Classmate[]> {
     code: r.code,
     preferences: parsePreferenceList(r.preferences),
   }));
+}
+
+export async function listClassmatesAdmin(): Promise<ClassmateAdmin[]> {
+  const rows = await sql<{
+    id: number;
+    name: string;
+    code: string;
+    vote_code: string;
+    preferences: unknown;
+  }>(
+    "select id, name, code, vote_code, preferences from classmates order by id asc",
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    code: r.code,
+    voteCode: r.vote_code,
+    preferences: parsePreferenceList(r.preferences),
+  }));
+}
+
+export async function findClassmateByVoteCode(
+  rawCode: string,
+): Promise<Classmate | null> {
+  const voteCode = normalizeVoteCode(rawCode);
+  if (!voteCode) return null;
+  const rows = await sql<{
+    id: number;
+    name: string;
+    code: string;
+    preferences: unknown;
+  }>(
+    "select id, name, code, preferences from classmates where vote_code = $1",
+    [voteCode],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    id: r.id,
+    name: r.name,
+    code: r.code,
+    preferences: parsePreferenceList(r.preferences),
+  };
+}
+
+export async function getClassmateById(
+  id: number,
+): Promise<Classmate | null> {
+  const rows = await sql<{
+    id: number;
+    name: string;
+    code: string;
+    preferences: unknown;
+  }>("select id, name, code, preferences from classmates where id = $1", [id]);
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    id: r.id,
+    name: r.name,
+    code: r.code,
+    preferences: parsePreferenceList(r.preferences),
+  };
+}
+
+async function uniqueVoteCode(): Promise<string> {
+  for (let i = 0; i < 20; i++) {
+    const code = generateVoteCode();
+    const existing = await sql(
+      "select id from classmates where vote_code = $1",
+      [code],
+    );
+    if (existing.length === 0) return code;
+  }
+  throw new Error("無法產生唯一投票碼");
+}
+
+export async function regenerateAllVoteCodes(): Promise<number> {
+  const rows = await sql<{ id: number }>("select id from classmates order by id");
+  for (const row of rows) {
+    const code = await uniqueVoteCode();
+    await sql("update classmates set vote_code = $1 where id = $2", [
+      code,
+      row.id,
+    ]);
+  }
+  await sql("delete from voter_sessions");
+  return rows.length;
+}
+
+export async function regenerateVoteCodeFor(
+  classmateId: number,
+): Promise<string> {
+  const code = await uniqueVoteCode();
+  await sql("update classmates set vote_code = $1 where id = $2", [
+    code,
+    classmateId,
+  ]);
+  await sql("delete from voter_sessions where classmate_id = $1", [
+    classmateId,
+  ]);
+  return code;
 }
 
 export async function getElected(): Promise<ElectedRow[]> {
@@ -364,11 +470,13 @@ export async function replaceClassmates(
   }
   await sql("delete from votes");
   await sql("delete from elected");
+  await sql("delete from voter_sessions");
   await sql("delete from classmates");
   for (const e of entries) {
+    const voteCode = await uniqueVoteCode();
     await sql(
-      "insert into classmates (name, code, preferences) values ($1, $2, $3::jsonb)",
-      [e.name, e.code, JSON.stringify(e.preferences)],
+      "insert into classmates (name, code, vote_code, preferences) values ($1, $2, $3, $4::jsonb)",
+      [e.name, e.code, voteCode, JSON.stringify(e.preferences)],
     );
   }
 }
@@ -394,9 +502,10 @@ export async function upsertClassmate(input: {
       [input.name, input.code, JSON.stringify(input.preferences), input.id],
     );
   } else {
+    const voteCode = await uniqueVoteCode();
     await sql(
-      "insert into classmates (name, code, preferences) values ($1, $2, $3::jsonb)",
-      [input.name, input.code, JSON.stringify(input.preferences)],
+      "insert into classmates (name, code, vote_code, preferences) values ($1, $2, $3, $4::jsonb)",
+      [input.name, input.code, voteCode, JSON.stringify(input.preferences)],
     );
   }
 }

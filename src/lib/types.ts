@@ -5,6 +5,14 @@ export type ClientClassmate = {
   name: string;
   code: string;
   preferences: PositionKey[];
+  /** Only present for authenticated admins. */
+  voteCode?: string;
+};
+
+export type ClientVoter = {
+  id: number;
+  name: string;
+  code: string;
 };
 
 export type ClientElected = {
@@ -34,4 +42,6 @@ export type AppState = {
   positions: PositionDef[];
   isAdmin: boolean;
   myVote: { voted: boolean } | null;
+  voter: ClientVoter | null;
+  adminPinConfigured: boolean;
 };

@@ -130,6 +130,35 @@ export default function AdminPage() {
     await load();
   }
 
+  async function regenerateCodes(classmateId?: number) {
+    if (
+      !confirm(
+        classmateId
+          ? "重發此同學的投票碼？舊碼立即失效。"
+          : "重發所有同學的投票碼？舊碼立即失效。",
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/admin/vote-codes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(classmateId ? { classmateId } : {}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "重發失敗");
+      setMessage(classmateId ? "已重發個人投票碼" : `已重發 ${data.count} 組投票碼`);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "重發失敗");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function editClassmate(c: ClientClassmate) {
     const prefs = [...preferenceLabels(c.preferences)];
     while (prefs.length < 6) prefs.push("");
@@ -195,8 +224,9 @@ export default function AdminPage() {
         <section className="panel mx-auto max-w-md rounded-3xl p-6 fade-up">
           <h2 className="brand-serif text-3xl text-[var(--jade-deep)]">管理員登入</h2>
           <p className="mt-3 text-sm leading-relaxed text-[var(--ink-soft)]">
-            預設密碼為 <code className="rounded bg-white/70 px-1">banhui2026</code>
-            。正式環境請以環境變數 <code className="rounded bg-white/70 px-1">ADMIN_PIN</code> 設定。
+            {state.adminPinConfigured
+              ? "請輸入已設定的管理員密碼。連續錯誤會暫時鎖定登入。"
+              : "伺服器尚未設定管理員密碼（ADMIN_PIN），無法登入。請先在發布／機密設定中綁定。"}
           </p>
           <input
             type="password"
@@ -204,13 +234,14 @@ export default function AdminPage() {
             onChange={(e) => setPin(e.target.value)}
             className="mt-5 w-full rounded-2xl border border-[rgba(31,111,91,0.2)] bg-white/70 px-4 py-3 outline-none focus:ring-2 focus:ring-[var(--jade)]"
             placeholder="輸入管理員密碼"
-            onKeyDown={(e) => e.key === "Enter" && login()}
+            disabled={!state.adminPinConfigured}
+            onKeyDown={(e) => e.key === "Enter" && pin && login()}
           />
           {error && <p className="mt-3 text-sm text-red-700">{error}</p>}
           <button
             type="button"
             className="btn btn-primary mt-5 w-full"
-            disabled={busy || !pin}
+            disabled={busy || !pin || !state.adminPinConfigured}
             onClick={login}
           >
             登入
@@ -423,12 +454,33 @@ export default function AdminPage() {
             )}
           </div>
 
+          <div className="mt-4 flex flex-wrap gap-2">
+            <a
+              href="/api/admin/vote-codes?format=csv"
+              className="btn btn-gold px-4 py-2 text-sm"
+            >
+              匯出投票碼 CSV
+            </a>
+            <button
+              type="button"
+              className="btn btn-ghost px-4 py-2 text-sm"
+              disabled={busy || state.classmates.length === 0}
+              onClick={() => regenerateCodes()}
+            >
+              全部重發投票碼
+            </button>
+          </div>
+          <p className="mt-2 text-xs text-[var(--ink-soft)]">
+            投票碼僅管理員可見；請列印或匯出後私下發給同學，勿公開張貼。
+          </p>
+
           <div className="mt-5 max-h-80 overflow-auto">
-            <table className="w-full min-w-[32rem] text-left text-sm">
+            <table className="w-full min-w-[40rem] text-left text-sm">
               <thead>
                 <tr className="border-b border-[rgba(31,111,91,0.15)] text-[var(--ink-soft)]">
                   <th className="py-2 pr-2">編號</th>
                   <th className="py-2 pr-2">姓名</th>
+                  <th className="py-2 pr-2">投票碼</th>
                   <th className="py-2 pr-2">偏好</th>
                   <th className="py-2">操作</th>
                 </tr>
@@ -438,6 +490,9 @@ export default function AdminPage() {
                   <tr key={c.id} className="border-b border-[rgba(31,111,91,0.08)]">
                     <td className="py-2 pr-2">{c.code}</td>
                     <td className="py-2 pr-2">{c.name}</td>
+                    <td className="py-2 pr-2 font-mono tracking-wide">
+                      {c.voteCode || "—"}
+                    </td>
                     <td className="py-2 pr-2">
                       {preferenceLabels(c.preferences).join(" → ") || "—"}
                     </td>
@@ -448,6 +503,13 @@ export default function AdminPage() {
                         onClick={() => editClassmate(c)}
                       >
                         編輯
+                      </button>
+                      <button
+                        type="button"
+                        className="mr-2 text-[var(--jade)]"
+                        onClick={() => regenerateCodes(c.id)}
+                      >
+                        重發碼
                       </button>
                       <button
                         type="button"

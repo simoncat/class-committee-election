@@ -1,26 +1,63 @@
 import { NextResponse } from "next/server";
-import { getSnapshot, hasVoted } from "@/lib/election";
-import { isAdminAuthenticated } from "@/lib/auth";
+import {
+  adminPinConfigured,
+  getVoterClassmateId,
+  isAdminAuthenticated,
+} from "@/lib/auth";
+import {
+  getClassmateById,
+  getSnapshot,
+  hasVoted,
+  listClassmatesAdmin,
+} from "@/lib/election";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+export async function GET() {
   try {
-    const url = new URL(request.url);
-    const classmateId = Number(url.searchParams.get("classmateId") || 0);
     const snapshot = await getSnapshot();
     const admin = await isAdminAuthenticated();
-    let myVote: { voted: boolean } | null = null;
-    if (classmateId && snapshot.openPosition) {
-      myVote = {
-        voted: await hasVoted(classmateId, snapshot.openPosition),
-      };
+    const voterId = await getVoterClassmateId();
+
+    let classmates = snapshot.classmates.map((c) => ({
+      id: c.id,
+      name: c.name,
+      code: c.code,
+      preferences: c.preferences,
+    }));
+
+    if (admin) {
+      const adminList = await listClassmatesAdmin();
+      classmates = adminList.map((c) => ({
+        id: c.id,
+        name: c.name,
+        code: c.code,
+        preferences: c.preferences,
+        voteCode: c.voteCode,
+      }));
     }
+
+    let voter: { id: number; name: string; code: string } | null = null;
+    let myVote: { voted: boolean } | null = null;
+    if (voterId) {
+      const me = await getClassmateById(voterId);
+      if (me) {
+        voter = { id: me.id, name: me.name, code: me.code };
+        if (snapshot.openPosition) {
+          myVote = {
+            voted: await hasVoted(voterId, snapshot.openPosition),
+          };
+        }
+      }
+    }
+
     return NextResponse.json({
       ...snapshot,
+      classmates,
       isAdmin: admin,
       myVote,
-      // hide detailed tallies from voters while open unless admin
+      voter,
+      adminPinConfigured: adminPinConfigured(),
       tallies:
         admin ||
         snapshot.openPosition == null ||

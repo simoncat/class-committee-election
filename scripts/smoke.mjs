@@ -1,4 +1,6 @@
 const base = process.env.BASE_URL || "http://127.0.0.1:3000";
+// Must match server ADMIN_PIN, or the non-production local-dev fallback.
+const adminPin = process.env.ADMIN_PIN || "local-dev-admin";
 
 async function req(path, opts = {}) {
   const res = await fetch(`${base}${path}`, {
@@ -58,7 +60,7 @@ async function main() {
   console.log("smoke: login");
   const login = await req("/api/admin/login", {
     method: "POST",
-    body: JSON.stringify({ pin: "banhui2026" }),
+    body: JSON.stringify({ pin: adminPin }),
   });
   const cookie = cookieFrom(login.res);
   if (!cookie) throw new Error("no admin cookie");
@@ -78,6 +80,30 @@ async function main() {
   });
   if (imported.data.count !== 25) throw new Error("expected 25 classmates");
 
+  console.log("smoke: admin sees vote codes");
+  const adminState = await req("/api/state", {
+    headers: { Cookie: cookie },
+  });
+  if (!adminState.data.isAdmin) throw new Error("expected admin state");
+  const withCodes = adminState.data.classmates.filter((c) => c.voteCode);
+  if (withCodes.length !== 25) throw new Error("expected 25 vote codes for admin");
+
+  // Public state must not leak vote codes
+  const publicState = await req("/api/state");
+  if (publicState.data.classmates.some((c) => c.voteCode)) {
+    throw new Error("vote codes leaked to public state");
+  }
+
+  console.log("smoke: export vote-codes csv");
+  const csvRes = await fetch(`${base}/api/admin/vote-codes?format=csv`, {
+    headers: { Cookie: cookie },
+  });
+  if (!csvRes.ok) throw new Error("vote-codes csv failed");
+  const csvBody = await csvRes.text();
+  if (!csvBody.includes("投票碼") || !csvBody.includes("陳小明")) {
+    throw new Error("vote-codes csv missing expected rows");
+  }
+
   console.log("smoke: open chair");
   await req("/api/admin/position", {
     method: "POST",
@@ -85,7 +111,7 @@ async function main() {
     body: JSON.stringify({ action: "open", positionKey: "chair" }),
   });
 
-  const state1 = await req("/api/state");
+  const state1 = await req("/api/state", { headers: { Cookie: cookie } });
   const nominees = state1.data.nominees;
   console.log(
     "smoke: chair nominees",
@@ -99,22 +125,33 @@ async function main() {
     }
   }
 
-  // vote: first 20 non-elected classmates vote for top candidates
   const voters = state1.data.classmates.slice(0, 20);
   const cand = nominees.slice(0, 2).map((n) => n.id);
+
+  console.log("smoke: voter code login + cast");
+  let firstVoterCookie = "";
   for (const v of voters) {
+    if (!v.voteCode) throw new Error(`missing vote code for ${v.name}`);
+    const voterLogin = await req("/api/voter/login", {
+      method: "POST",
+      body: JSON.stringify({ code: v.voteCode }),
+    });
+    const voterCookie = cookieFrom(voterLogin.res);
+    if (!voterCookie) throw new Error("no voter cookie");
+    if (!firstVoterCookie) firstVoterCookie = voterCookie;
+
     await req("/api/vote", {
       method: "POST",
+      headers: { Cookie: voterCookie },
       body: JSON.stringify({
-        classmateId: v.id,
         positionKey: "chair",
         candidateIds: cand,
       }),
     });
   }
 
-  // double vote should fail
-  let blocked = false;
+  // Client-supplied classmateId must be ignored / not accepted without session
+  let spoofBlocked = false;
   try {
     await req("/api/vote", {
       method: "POST",
@@ -125,9 +162,37 @@ async function main() {
       }),
     });
   } catch {
+    spoofBlocked = true;
+  }
+  if (!spoofBlocked) throw new Error("vote without voter session should fail");
+
+  // double vote should fail
+  let blocked = false;
+  try {
+    await req("/api/vote", {
+      method: "POST",
+      headers: { Cookie: firstVoterCookie },
+      body: JSON.stringify({
+        positionKey: "chair",
+        candidateIds: cand,
+      }),
+    });
+  } catch {
     blocked = true;
   }
   if (!blocked) throw new Error("double vote should fail");
+
+  // bad vote code rejected
+  let badCode = false;
+  try {
+    await req("/api/voter/login", {
+      method: "POST",
+      body: JSON.stringify({ code: "ZZZZZZZZ" }),
+    });
+  } catch {
+    badCode = true;
+  }
+  if (!badCode) throw new Error("invalid vote code should fail");
 
   console.log("smoke: close + finalize chair");
   await req("/api/admin/position", {
@@ -148,18 +213,15 @@ async function main() {
     body: JSON.stringify({ action: "open", positionKey: "vice" }),
   });
 
-  const state2 = await req("/api/state");
+  const state2 = await req("/api/state", { headers: { Cookie: cookie } });
   const electedIds = new Set(state2.data.elected.map((e) => e.classmate_id));
   if (electedIds.size !== 2) throw new Error("expected 2 elected chairs");
   for (const n of state2.data.nominees) {
     if (electedIds.has(n.id)) throw new Error("elected still nominated");
   }
-  // 李美華 prefers 副主席 first — should be nominee unless somehow elected
   if (!state2.data.nominees.some((n) => n.name === "李美華")) {
     throw new Error("cascade nominee 李美華 missing for vice");
   }
-  // Someone whose first pref was chair and not elected should cascade if 2nd is vice
-  // 陳小明 prefs chair,vice — if not elected should appear
   const ming = state2.data.classmates.find((c) => c.name === "陳小明");
   if (ming && !electedIds.has(ming.id)) {
     if (!state2.data.nominees.some((n) => n.id === ming.id)) {
