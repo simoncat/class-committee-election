@@ -40,3 +40,10 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Large lockfile exceeds Grok Build ~30k write/publish chunk limit.
+# Host/local `npm install` regenerates it from package.json.
+package-lock.json
+
+# Large lockfile exceeds Grok Build 30k write/publish chunk limit; npm install regenerates.
+package-lock.json

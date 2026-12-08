@@ -11,6 +11,8 @@ npm install
 env -u DATABASE_URL npm run dev
 ```
 
+`package-lock.json` is gitignored so publish packs stay under Grok Build’s ~30,000-character per-chunk limit. Always create/update it with `npm install`, never by pasting the whole file in one write.
+
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000).
 
 Smoke:
