@@ -5,13 +5,22 @@ Traditional Chinese class committee election app with preference-cascade nominat
 ## Run locally
 
 ```bash
+cp .env.example .env.local
+# Edit .env.local and set ADMIN_PIN to a strong local value
 npm install
 env -u DATABASE_URL npm run dev
 ```
 
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000).
 
-Set `ADMIN_PIN` for admin login. In local non-production development only, a private fallback PIN is used when `ADMIN_PIN` is unset — it is never shown in the UI and is not used in production (production fails closed without `ADMIN_PIN`).
+`ADMIN_PIN` is required. The app fails closed (admin login disabled) when it is unset. Use an untracked `.env.local` for local/smoke; never commit real PIN values.
+
+Smoke:
+
+```bash
+export ADMIN_PIN="$(grep '^ADMIN_PIN=' .env.local | cut -d= -f2-)"
+node scripts/smoke.mjs
+```
 
 ## Voting
 

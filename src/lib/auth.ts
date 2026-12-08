@@ -5,9 +5,6 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 const ADMIN_COOKIE = "election_admin";
 const VOTER_COOKIE = "election_voter";
 
-/** Local/dev fallback only — never shown in UI, docs, or production. */
-const DEV_ONLY_ADMIN_PIN = "local-dev-admin";
-
 export class AuthError extends Error {
   status = 401;
   constructor(message: string) {
@@ -16,15 +13,12 @@ export class AuthError extends Error {
 }
 
 /**
- * Production and any published host must set ADMIN_PIN.
- * Without it, admin auth fails closed. Non-production may use a
- * private local default that is never displayed to users.
+ * Admin PIN comes only from ADMIN_PIN. Missing or blank → fail closed.
+ * Set via environment, app secret, or untracked .env.local for local/smoke.
  */
 export function resolveAdminPin(): string | null {
   const fromEnv = process.env.ADMIN_PIN?.trim();
-  if (fromEnv) return fromEnv;
-  if (process.env.NODE_ENV !== "production") return DEV_ONLY_ADMIN_PIN;
-  return null;
+  return fromEnv ? fromEnv : null;
 }
 
 export function adminPinConfigured(): boolean {

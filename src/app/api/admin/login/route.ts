@@ -6,8 +6,8 @@ import {
   pinMatches,
 } from "@/lib/auth";
 import {
+  ADMIN_LOGIN_BUCKET,
   clearRateLimit,
-  clientIp,
   consumeRateLimit,
 } from "@/lib/rate-limit";
 
@@ -23,9 +23,9 @@ export async function POST(request: Request) {
       );
     }
 
-    const ip = clientIp(request);
-    const limit = await consumeRateLimit(`admin-login:${ip}`, {
-      maxAttempts: 5,
+    // Global counter — not keyed on client-controlled IP headers.
+    const limit = await consumeRateLimit(ADMIN_LOGIN_BUCKET, {
+      maxAttempts: 8,
       windowMs: 15 * 60 * 1000,
       lockMs: 15 * 60 * 1000,
     });
@@ -45,7 +45,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "管理員密碼錯誤" }, { status: 401 });
     }
 
-    await clearRateLimit(`admin-login:${ip}`);
+    await clearRateLimit(ADMIN_LOGIN_BUCKET);
     const token = await createAdminSession();
     const res = NextResponse.json({ ok: true });
     res.cookies.set(ADMIN_COOKIE, token, {

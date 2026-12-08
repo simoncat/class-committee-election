@@ -1,37 +1,56 @@
 import { NextResponse } from "next/server";
 import { createVoterSession, VOTER_COOKIE } from "@/lib/auth";
 import { findClassmateByVoteCode } from "@/lib/election";
+import { normalizeVoteCode } from "@/lib/vote-codes";
 import {
   clearRateLimit,
-  clientIp,
   consumeRateLimit,
+  voteCodeAttemptBucket,
+  VOTER_LOGIN_GLOBAL_BUCKET,
 } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
   try {
-    const ip = clientIp(request);
-    const limit = await consumeRateLimit(`voter-login:${ip}`, {
-      maxAttempts: 8,
+    const body = await request.json();
+    const normalized = normalizeVoteCode(String(body.code ?? ""));
+    const codeBucket = voteCodeAttemptBucket(normalized);
+
+    const globalLimit = await consumeRateLimit(VOTER_LOGIN_GLOBAL_BUCKET, {
+      maxAttempts: 60,
       windowMs: 15 * 60 * 1000,
       lockMs: 15 * 60 * 1000,
     });
-    if (!limit.ok) {
+    if (!globalLimit.ok) {
       return NextResponse.json(
-        { error: limit.message },
+        { error: globalLimit.message },
         {
           status: 429,
-          headers: { "Retry-After": String(limit.retryAfterSec) },
+          headers: { "Retry-After": String(globalLimit.retryAfterSec) },
         },
       );
     }
 
-    const body = await request.json();
-    const classmate = await findClassmateByVoteCode(String(body.code ?? ""));
+    const codeLimit = await consumeRateLimit(codeBucket, {
+      maxAttempts: 5,
+      windowMs: 15 * 60 * 1000,
+      lockMs: 15 * 60 * 1000,
+    });
+    if (!codeLimit.ok) {
+      return NextResponse.json(
+        { error: codeLimit.message },
+        {
+          status: 429,
+          headers: { "Retry-After": String(codeLimit.retryAfterSec) },
+        },
+      );
+    }
+
+    const classmate = await findClassmateByVoteCode(normalized);
     if (!classmate) {
       return NextResponse.json({ error: "投票碼無效" }, { status: 401 });
     }
 
-    await clearRateLimit(`voter-login:${ip}`);
+    await clearRateLimit(codeBucket);
     const token = await createVoterSession(classmate.id);
     const res = NextResponse.json({
       ok: true,

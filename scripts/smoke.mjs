@@ -1,6 +1,11 @@
 const base = process.env.BASE_URL || "http://127.0.0.1:3000";
-// Must match server ADMIN_PIN, or the non-production local-dev fallback.
-const adminPin = process.env.ADMIN_PIN || "local-dev-admin";
+const adminPin = process.env.ADMIN_PIN?.trim();
+if (!adminPin) {
+  console.error(
+    "smoke: set ADMIN_PIN to match the running server (e.g. export ADMIN_PIN from .env.local)",
+  );
+  process.exit(1);
+}
 
 async function req(path, opts = {}) {
   const res = await fetch(`${base}${path}`, {
@@ -88,7 +93,6 @@ async function main() {
   const withCodes = adminState.data.classmates.filter((c) => c.voteCode);
   if (withCodes.length !== 25) throw new Error("expected 25 vote codes for admin");
 
-  // Public state must not leak vote codes
   const publicState = await req("/api/state");
   if (publicState.data.classmates.some((c) => c.voteCode)) {
     throw new Error("vote codes leaked to public state");
@@ -150,7 +154,6 @@ async function main() {
     });
   }
 
-  // Client-supplied classmateId must be ignored / not accepted without session
   let spoofBlocked = false;
   try {
     await req("/api/vote", {
@@ -166,7 +169,6 @@ async function main() {
   }
   if (!spoofBlocked) throw new Error("vote without voter session should fail");
 
-  // double vote should fail
   let blocked = false;
   try {
     await req("/api/vote", {
@@ -182,7 +184,6 @@ async function main() {
   }
   if (!blocked) throw new Error("double vote should fail");
 
-  // bad vote code rejected
   let badCode = false;
   try {
     await req("/api/voter/login", {
