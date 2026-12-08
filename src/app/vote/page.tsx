@@ -148,7 +148,7 @@ export default function VotePage() {
               <div className="mt-4 flex flex-col gap-3 sm:flex-row">
                 <input
                   className="w-full rounded-2xl border border-[rgba(31,111,91,0.2)] bg-white/70 px-4 py-3 font-mono tracking-widest outline-none focus:ring-2 focus:ring-[var(--jade)]"
-                  placeholder="輸入 8 碼投票碼"
+                  placeholder="輸入個人投票碼"
                   value={voteCode}
                   autoComplete="one-time-code"
                   onChange={(e) => setVoteCode(e.target.value.toUpperCase())}

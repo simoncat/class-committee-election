@@ -6,7 +6,11 @@ import {
   type PositionStatus,
   parsePreferenceList,
 } from "./positions";
-import { generateVoteCode, normalizeVoteCode } from "./vote-codes";
+import {
+  generateVoteCode,
+  hashVoteCode,
+  normalizeVoteCode,
+} from "./vote-codes";
 
 export type Classmate = {
   id: number;
@@ -16,6 +20,14 @@ export type Classmate = {
 };
 
 export type ClassmateAdmin = Classmate & {
+  /** True when a vote-code hash is stored (plaintext is never retained). */
+  hasVoteCode: boolean;
+};
+
+export type IssuedVoteCode = {
+  id: number;
+  name: string;
+  code: string;
   voteCode: string;
 };
 
@@ -64,16 +76,16 @@ export async function listClassmatesAdmin(): Promise<ClassmateAdmin[]> {
     id: number;
     name: string;
     code: string;
-    vote_code: string;
+    vote_code_hash: string | null;
     preferences: unknown;
   }>(
-    "select id, name, code, vote_code, preferences from classmates order by id asc",
+    "select id, name, code, vote_code_hash, preferences from classmates order by id asc",
   );
   return rows.map((r) => ({
     id: r.id,
     name: r.name,
     code: r.code,
-    voteCode: r.vote_code,
+    hasVoteCode: Boolean(r.vote_code_hash),
     preferences: parsePreferenceList(r.preferences),
   }));
 }
@@ -82,15 +94,16 @@ export async function findClassmateByVoteCode(
   rawCode: string,
 ): Promise<Classmate | null> {
   const voteCode = normalizeVoteCode(rawCode);
-  if (!voteCode) return null;
+  if (voteCode.length < 8) return null;
+  const digest = hashVoteCode(voteCode);
   const rows = await sql<{
     id: number;
     name: string;
     code: string;
     preferences: unknown;
   }>(
-    "select id, name, code, preferences from classmates where vote_code = $1",
-    [voteCode],
+    "select id, name, code, preferences from classmates where vote_code_hash = $1",
+    [digest],
   );
   const r = rows[0];
   if (!r) return null;
@@ -121,43 +134,64 @@ export async function getClassmateById(
   };
 }
 
-async function uniqueVoteCode(): Promise<string> {
-  for (let i = 0; i < 20; i++) {
-    const code = generateVoteCode();
+async function issueUniqueVoteCode(): Promise<{ plain: string; hash: string }> {
+  for (let i = 0; i < 32; i++) {
+    const plain = generateVoteCode();
+    const hash = hashVoteCode(plain);
     const existing = await sql(
-      "select id from classmates where vote_code = $1",
-      [code],
+      "select id from classmates where vote_code_hash = $1",
+      [hash],
     );
-    if (existing.length === 0) return code;
+    if (existing.length === 0) return { plain, hash };
   }
   throw new Error("無法產生唯一投票碼");
 }
 
-export async function regenerateAllVoteCodes(): Promise<number> {
-  const rows = await sql<{ id: number }>("select id from classmates order by id");
+export async function regenerateAllVoteCodes(): Promise<IssuedVoteCode[]> {
+  const rows = await sql<{ id: number; name: string; code: string }>(
+    "select id, name, code from classmates order by id",
+  );
+  const issued: IssuedVoteCode[] = [];
   for (const row of rows) {
-    const code = await uniqueVoteCode();
-    await sql("update classmates set vote_code = $1 where id = $2", [
-      code,
+    const { plain, hash } = await issueUniqueVoteCode();
+    await sql("update classmates set vote_code_hash = $1 where id = $2", [
+      hash,
       row.id,
     ]);
+    issued.push({
+      id: row.id,
+      name: row.name,
+      code: row.code,
+      voteCode: plain,
+    });
   }
   await sql("delete from voter_sessions");
-  return rows.length;
+  return issued;
 }
 
 export async function regenerateVoteCodeFor(
   classmateId: number,
-): Promise<string> {
-  const code = await uniqueVoteCode();
-  await sql("update classmates set vote_code = $1 where id = $2", [
-    code,
+): Promise<IssuedVoteCode> {
+  const rows = await sql<{ id: number; name: string; code: string }>(
+    "select id, name, code from classmates where id = $1",
+    [classmateId],
+  );
+  const row = rows[0];
+  if (!row) throw new Error("找不到同學");
+  const { plain, hash } = await issueUniqueVoteCode();
+  await sql("update classmates set vote_code_hash = $1 where id = $2", [
+    hash,
     classmateId,
   ]);
   await sql("delete from voter_sessions where classmate_id = $1", [
     classmateId,
   ]);
-  return code;
+  return {
+    id: row.id,
+    name: row.name,
+    code: row.code,
+    voteCode: plain,
+  };
 }
 
 export async function getElected(): Promise<ElectedRow[]> {
@@ -462,7 +496,10 @@ export async function voteCountsByPosition(): Promise<
 
 export async function replaceClassmates(
   entries: { name: string; code: string; preferences: PositionKey[] }[],
-): Promise<void> {
+): Promise<IssuedVoteCode[]> {
+  if (entries.length > 200) {
+    throw new Error("一次最多匯入 200 位同學");
+  }
   const states = await getPositionStates();
   const anyStarted = POSITIONS.some((p) => states[p.key] !== "locked");
   if (anyStarted) {
@@ -472,13 +509,21 @@ export async function replaceClassmates(
   await sql("delete from elected");
   await sql("delete from voter_sessions");
   await sql("delete from classmates");
+  const issued: IssuedVoteCode[] = [];
   for (const e of entries) {
-    const voteCode = await uniqueVoteCode();
-    await sql(
-      "insert into classmates (name, code, vote_code, preferences) values ($1, $2, $3, $4::jsonb)",
-      [e.name, e.code, voteCode, JSON.stringify(e.preferences)],
+    const { plain, hash } = await issueUniqueVoteCode();
+    const inserted = await sql<{ id: number }>(
+      "insert into classmates (name, code, vote_code_hash, preferences) values ($1, $2, $3, $4::jsonb) returning id",
+      [e.name, e.code, hash, JSON.stringify(e.preferences)],
     );
+    issued.push({
+      id: inserted[0]!.id,
+      name: e.name,
+      code: e.code,
+      voteCode: plain,
+    });
   }
+  return issued;
 }
 
 export async function upsertClassmate(input: {
@@ -486,12 +531,8 @@ export async function upsertClassmate(input: {
   name: string;
   code: string;
   preferences: PositionKey[];
-}): Promise<void> {
+}): Promise<IssuedVoteCode | null> {
   const states = await getPositionStates();
-  const anyFinalized = POSITIONS.some((p) => states[p.key] === "finalized");
-  if (anyFinalized && input.id == null) {
-    // allow edits carefully - for simplicity block structural changes after start of finalize chain... allow until first open
-  }
   const anyStarted = POSITIONS.some((p) => states[p.key] !== "locked");
   if (anyStarted) {
     throw new Error("選舉進行中不可修改名單，請先重設選舉。");
@@ -501,13 +542,19 @@ export async function upsertClassmate(input: {
       "update classmates set name = $1, code = $2, preferences = $3::jsonb where id = $4",
       [input.name, input.code, JSON.stringify(input.preferences), input.id],
     );
-  } else {
-    const voteCode = await uniqueVoteCode();
-    await sql(
-      "insert into classmates (name, code, vote_code, preferences) values ($1, $2, $3, $4::jsonb)",
-      [input.name, input.code, voteCode, JSON.stringify(input.preferences)],
-    );
+    return null;
   }
+  const { plain, hash } = await issueUniqueVoteCode();
+  const inserted = await sql<{ id: number }>(
+    "insert into classmates (name, code, vote_code_hash, preferences) values ($1, $2, $3, $4::jsonb) returning id",
+    [input.name, input.code, hash, JSON.stringify(input.preferences)],
+  );
+  return {
+    id: inserted[0]!.id,
+    name: input.name,
+    code: input.code,
+    voteCode: plain,
+  };
 }
 
 export async function deleteClassmate(id: number): Promise<void> {

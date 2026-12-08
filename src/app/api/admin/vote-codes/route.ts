@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { AuthError, requireAdmin } from "@/lib/auth";
+import { assertMutationAllowed } from "@/lib/csrf";
 import {
   listClassmatesAdmin,
   regenerateAllVoteCodes,
@@ -8,28 +9,19 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+/** Status only — plaintext codes are never stored or re-fetched. */
+export async function GET() {
   try {
     await requireAdmin();
     const classmates = await listClassmatesAdmin();
-    const url = new URL(request.url);
-    if (url.searchParams.get("format") === "csv") {
-      const lines = ["姓名,編號,投票碼"];
-      for (const c of classmates) {
-        lines.push(
-          `${csvEscape(c.name)},${csvEscape(c.code)},${csvEscape(c.voteCode)}`,
-        );
-      }
-      const body = "\uFEFF" + lines.join("\n") + "\n";
-      return new NextResponse(body, {
-        headers: {
-          "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition":
-            'attachment; filename="vote-codes.csv"',
-        },
-      });
-    }
-    return NextResponse.json({ classmates });
+    return NextResponse.json({
+      classmates: classmates.map((c) => ({
+        id: c.id,
+        name: c.name,
+        code: c.code,
+        hasVoteCode: c.hasVoteCode,
+      })),
+    });
   } catch (e) {
     const status = e instanceof AuthError ? e.status : 500;
     return NextResponse.json(
@@ -39,16 +31,22 @@ export async function GET(request: Request) {
   }
 }
 
+/** Issue new codes; plaintext returned once in this response only. */
 export async function POST(request: Request) {
   try {
+    assertMutationAllowed(request);
     await requireAdmin();
     const body = await request.json().catch(() => ({}));
     if (body.classmateId) {
-      const voteCode = await regenerateVoteCodeFor(Number(body.classmateId));
-      return NextResponse.json({ ok: true, voteCode });
+      const issued = await regenerateVoteCodeFor(Number(body.classmateId));
+      return NextResponse.json({
+        ok: true,
+        issued: [issued],
+        voteCode: issued.voteCode,
+      });
     }
-    const count = await regenerateAllVoteCodes();
-    return NextResponse.json({ ok: true, count });
+    const issued = await regenerateAllVoteCodes();
+    return NextResponse.json({ ok: true, count: issued.length, issued });
   } catch (e) {
     const status = e instanceof AuthError ? e.status : 400;
     return NextResponse.json(
@@ -56,9 +54,4 @@ export async function POST(request: Request) {
       { status },
     );
   }
-}
-
-function csvEscape(value: string): string {
-  if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
-  return value;
 }

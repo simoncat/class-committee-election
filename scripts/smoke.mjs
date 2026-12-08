@@ -2,18 +2,26 @@ const base = process.env.BASE_URL || "http://127.0.0.1:3000";
 const adminPin = process.env.ADMIN_PIN?.trim();
 if (!adminPin) {
   console.error(
-    "smoke: set ADMIN_PIN to match the running server (e.g. export ADMIN_PIN from .env.local)",
+    "smoke: set ADMIN_PIN to match the running server (e.g. from .env.local)",
   );
   process.exit(1);
 }
 
+const mutationHeaders = {
+  "Content-Type": "application/json",
+  Origin: base,
+  "Sec-Fetch-Site": "same-origin",
+};
+
 async function req(path, opts = {}) {
+  const method = opts.method || "GET";
+  const headers = {
+    ...(method !== "GET" ? mutationHeaders : { "Content-Type": "application/json" }),
+    ...(opts.headers || {}),
+  };
   const res = await fetch(`${base}${path}`, {
     ...opts,
-    headers: {
-      "Content-Type": "application/json",
-      ...(opts.headers || {}),
-    },
+    headers,
   });
   const text = await res.text();
   let data;
@@ -23,7 +31,7 @@ async function req(path, opts = {}) {
     data = { raw: text };
   }
   if (!res.ok) {
-    throw new Error(`${opts.method || "GET"} ${path} -> ${res.status} ${JSON.stringify(data)}`);
+    throw new Error(`${method} ${path} -> ${res.status} ${JSON.stringify(data)}`);
   }
   return { res, data, headers: res.headers };
 }
@@ -77,35 +85,38 @@ async function main() {
     body: JSON.stringify({ action: "reset", keepClassmates: false }),
   });
 
-  console.log("smoke: import csv");
+  console.log("smoke: import csv (codes issued once)");
   const imported = await req("/api/admin/classmates", {
     method: "POST",
     headers: { Cookie: cookie },
     body: JSON.stringify({ mode: "csv", csv: sampleCsv }),
   });
   if (imported.data.count !== 25) throw new Error("expected 25 classmates");
+  if (!Array.isArray(imported.data.issued) || imported.data.issued.length !== 25) {
+    throw new Error("expected 25 issued plaintext codes once");
+  }
+  for (const row of imported.data.issued) {
+    if (!row.voteCode || row.voteCode.length < 8) {
+      throw new Error(`weak or missing issued code for ${row.name}`);
+    }
+  }
+  const issuedById = new Map(imported.data.issued.map((r) => [r.id, r.voteCode]));
 
-  console.log("smoke: admin sees vote codes");
+  console.log("smoke: admin state has hashes only");
   const adminState = await req("/api/state", {
     headers: { Cookie: cookie },
   });
   if (!adminState.data.isAdmin) throw new Error("expected admin state");
-  const withCodes = adminState.data.classmates.filter((c) => c.voteCode);
-  if (withCodes.length !== 25) throw new Error("expected 25 vote codes for admin");
-
-  const publicState = await req("/api/state");
-  if (publicState.data.classmates.some((c) => c.voteCode)) {
-    throw new Error("vote codes leaked to public state");
+  if (adminState.data.classmates.some((c) => c.voteCode)) {
+    throw new Error("plaintext vote codes must not appear in state");
+  }
+  if (!adminState.data.classmates.every((c) => c.hasVoteCode)) {
+    throw new Error("expected hasVoteCode for all classmates");
   }
 
-  console.log("smoke: export vote-codes csv");
-  const csvRes = await fetch(`${base}/api/admin/vote-codes?format=csv`, {
-    headers: { Cookie: cookie },
-  });
-  if (!csvRes.ok) throw new Error("vote-codes csv failed");
-  const csvBody = await csvRes.text();
-  if (!csvBody.includes("投票碼") || !csvBody.includes("陳小明")) {
-    throw new Error("vote-codes csv missing expected rows");
+  const publicState = await req("/api/state");
+  if (publicState.data.classmates.some((c) => c.voteCode || c.hasVoteCode === false && c.voteCode)) {
+    throw new Error("vote material leaked to public state");
   }
 
   console.log("smoke: open chair");
@@ -135,10 +146,11 @@ async function main() {
   console.log("smoke: voter code login + cast");
   let firstVoterCookie = "";
   for (const v of voters) {
-    if (!v.voteCode) throw new Error(`missing vote code for ${v.name}`);
+    const voteCode = issuedById.get(v.id);
+    if (!voteCode) throw new Error(`missing issued code for ${v.name}`);
     const voterLogin = await req("/api/voter/login", {
       method: "POST",
-      body: JSON.stringify({ code: v.voteCode }),
+      body: JSON.stringify({ code: voteCode }),
     });
     const voterCookie = cookieFrom(voterLogin.res);
     if (!voterCookie) throw new Error("no voter cookie");
@@ -188,7 +200,7 @@ async function main() {
   try {
     await req("/api/voter/login", {
       method: "POST",
-      body: JSON.stringify({ code: "ZZZZZZZZ" }),
+      body: JSON.stringify({ code: "ZZZZZZZZZZ" }),
     });
   } catch {
     badCode = true;

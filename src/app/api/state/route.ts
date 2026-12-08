@@ -33,7 +33,7 @@ export async function GET() {
         name: c.name,
         code: c.code,
         preferences: c.preferences,
-        voteCode: c.voteCode,
+        hasVoteCode: c.hasVoteCode,
       }));
     }
 

@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS classmates (
   id SERIAL PRIMARY KEY,
   name TEXT NOT NULL,
   code TEXT NOT NULL UNIQUE,
-  vote_code TEXT NOT NULL UNIQUE,
+  vote_code_hash TEXT UNIQUE,
   preferences JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

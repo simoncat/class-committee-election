@@ -1,12 +1,15 @@
--- Idempotent upgrades for databases that already applied an older 001_init.sql
+-- Upgrade path from plaintext vote_code → vote_code_hash only.
+-- Never generate codes in SQL (no md5/random). Issue codes in the app with crypto.randomBytes.
 
-ALTER TABLE classmates ADD COLUMN IF NOT EXISTS vote_code TEXT;
+ALTER TABLE classmates ADD COLUMN IF NOT EXISTS vote_code_hash TEXT;
 
-UPDATE classmates
-SET vote_code = upper(substr(md5(random()::text || id::text), 1, 8))
-WHERE vote_code IS NULL OR vote_code = '';
+-- Drop any plaintext vote_code column from older schemas (invalidates weak codes).
+ALTER TABLE classmates DROP COLUMN IF EXISTS vote_code;
 
-CREATE UNIQUE INDEX IF NOT EXISTS classmates_vote_code_uidx ON classmates (vote_code);
+DROP INDEX IF EXISTS classmates_vote_code_uidx;
+
+CREATE UNIQUE INDEX IF NOT EXISTS classmates_vote_code_hash_uidx
+  ON classmates (vote_code_hash);
 
 CREATE TABLE IF NOT EXISTS voter_sessions (
   token TEXT PRIMARY KEY,

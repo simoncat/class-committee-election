@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { SiteChrome } from "@/components/SiteChrome";
 import { StatusBoard } from "@/components/StatusBoard";
-import type { AppState, ClientClassmate } from "@/lib/types";
+import type { AppState, ClientClassmate, IssuedVoteCode } from "@/lib/types";
 import { POSITIONS, preferenceLabels, type PositionKey } from "@/lib/positions";
 
 type Draft = {
@@ -19,6 +19,24 @@ const emptyDraft = (): Draft => ({
   preferences: ["", "", "", "", "", ""],
 });
 
+function downloadIssuedCsv(issued: IssuedVoteCode[]) {
+  const lines = ["姓名,編號,投票碼"];
+  for (const c of issued) {
+    const esc = (v: string) =>
+      /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+    lines.push(`${esc(c.name)},${esc(c.code)},${esc(c.voteCode)}`);
+  }
+  const blob = new Blob(["\uFEFF" + lines.join("\n") + "\n"], {
+    type: "text/csv;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "vote-codes.csv";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export default function AdminPage() {
   const [state, setState] = useState<AppState | null>(null);
   const [pin, setPin] = useState("");
@@ -28,6 +46,7 @@ export default function AdminPage() {
   const [draft, setDraft] = useState<Draft>(emptyDraft());
   const [busy, setBusy] = useState(false);
   const [finalizePick, setFinalizePick] = useState<number[]>([]);
+  const [issuedCodes, setIssuedCodes] = useState<IssuedVoteCode[] | null>(null);
 
   const load = useCallback(async () => {
     const res = await fetch("/api/state", { cache: "no-store" });
@@ -85,8 +104,13 @@ export default function AdminPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "儲存失敗");
+      if (Array.isArray(data.issued) && data.issued.length > 0) {
+        setIssuedCodes(data.issued);
+        setMessage("同學已新增；請立即下載或抄寫投票碼（只顯示一次）");
+      } else {
+        setMessage("同學資料已儲存");
+      }
       setDraft(emptyDraft());
-      setMessage("同學資料已儲存");
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "儲存失敗");
@@ -106,7 +130,10 @@ export default function AdminPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "匯入失敗");
-      setMessage(`已匯入 ${data.count} 位同學`);
+      if (Array.isArray(data.issued)) setIssuedCodes(data.issued);
+      setMessage(
+        `已匯入 ${data.count} 位同學；請立即下載投票碼 CSV（明文只出現這一次）`,
+      );
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "匯入失敗");
@@ -150,7 +177,12 @@ export default function AdminPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "重發失敗");
-      setMessage(classmateId ? "已重發個人投票碼" : `已重發 ${data.count} 組投票碼`);
+      if (Array.isArray(data.issued)) setIssuedCodes(data.issued);
+      setMessage(
+        classmateId
+          ? "已重發個人投票碼（請立即抄寫，只顯示一次）"
+          : `已重發 ${data.count} 組投票碼（請立即下載，只顯示一次）`,
+      );
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "重發失敗");
@@ -455,12 +487,14 @@ export default function AdminPage() {
           </div>
 
           <div className="mt-4 flex flex-wrap gap-2">
-            <a
-              href="/api/admin/vote-codes?format=csv"
+            <button
+              type="button"
               className="btn btn-gold px-4 py-2 text-sm"
+              disabled={!issuedCodes?.length}
+              onClick={() => issuedCodes && downloadIssuedCsv(issuedCodes)}
             >
-              匯出投票碼 CSV
-            </a>
+              下載本次投票碼 CSV
+            </button>
             <button
               type="button"
               className="btn btn-ghost px-4 py-2 text-sm"
@@ -471,16 +505,31 @@ export default function AdminPage() {
             </button>
           </div>
           <p className="mt-2 text-xs text-[var(--ink-soft)]">
-            投票碼僅管理員可見；請列印或匯出後私下發給同學，勿公開張貼。
+            系統只保存投票碼雜湊；明文僅在產生／重發當下顯示一次。請立即下載並私下發給同學。
           </p>
 
+          {issuedCodes && issuedCodes.length > 0 && (
+            <div className="mt-4 max-h-48 overflow-auto rounded-2xl bg-amber-50/80 p-3">
+              <p className="mb-2 text-sm font-medium text-amber-900">
+                本次產生的投票碼（離開或重新整理後無法再查看）
+              </p>
+              <ul className="space-y-1 font-mono text-xs text-amber-950">
+                {issuedCodes.map((c) => (
+                  <li key={c.id}>
+                    {c.name} #{c.code} → {c.voteCode}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <div className="mt-5 max-h-80 overflow-auto">
-            <table className="w-full min-w-[40rem] text-left text-sm">
+            <table className="w-full min-w-[36rem] text-left text-sm">
               <thead>
                 <tr className="border-b border-[rgba(31,111,91,0.15)] text-[var(--ink-soft)]">
                   <th className="py-2 pr-2">編號</th>
                   <th className="py-2 pr-2">姓名</th>
-                  <th className="py-2 pr-2">投票碼</th>
+                  <th className="py-2 pr-2">投票碼狀態</th>
                   <th className="py-2 pr-2">偏好</th>
                   <th className="py-2">操作</th>
                 </tr>
@@ -490,8 +539,8 @@ export default function AdminPage() {
                   <tr key={c.id} className="border-b border-[rgba(31,111,91,0.08)]">
                     <td className="py-2 pr-2">{c.code}</td>
                     <td className="py-2 pr-2">{c.name}</td>
-                    <td className="py-2 pr-2 font-mono tracking-wide">
-                      {c.voteCode || "—"}
+                    <td className="py-2 pr-2 text-xs">
+                      {c.hasVoteCode ? "已發放（雜湊已存）" : "尚未發放"}
                     </td>
                     <td className="py-2 pr-2">
                       {preferenceLabels(c.preferences).join(" → ") || "—"}

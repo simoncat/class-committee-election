@@ -5,6 +5,7 @@ import {
   createAdminSession,
   pinMatches,
 } from "@/lib/auth";
+import { assertMutationAllowed } from "@/lib/csrf";
 import {
   ADMIN_LOGIN_BUCKET,
   clearRateLimit,
@@ -13,6 +14,8 @@ import {
 
 export async function POST(request: Request) {
   try {
+    assertMutationAllowed(request);
+
     if (!adminPinConfigured()) {
       return NextResponse.json(
         {
@@ -23,11 +26,11 @@ export async function POST(request: Request) {
       );
     }
 
-    // Global counter — not keyed on client-controlled IP headers.
+    // Per admin-PIN target; short backoff under burst (not a shared voter lock).
     const limit = await consumeRateLimit(ADMIN_LOGIN_BUCKET, {
       maxAttempts: 8,
       windowMs: 15 * 60 * 1000,
-      lockMs: 15 * 60 * 1000,
+      lockMs: 60 * 1000,
     });
     if (!limit.ok) {
       return NextResponse.json(
@@ -41,6 +44,9 @@ export async function POST(request: Request) {
 
     const body = await request.json();
     const pin = String(body.pin ?? "");
+    if (pin.length > 128) {
+      return NextResponse.json({ error: "管理員密碼錯誤" }, { status: 401 });
+    }
     if (!pinMatches(pin)) {
       return NextResponse.json({ error: "管理員密碼錯誤" }, { status: 401 });
     }
@@ -57,9 +63,13 @@ export async function POST(request: Request) {
     });
     return res;
   } catch (e) {
+    const status =
+      e instanceof Error && "status" in e && typeof e.status === "number"
+        ? e.status
+        : 500;
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "登入失敗" },
-      { status: 500 },
+      { status },
     );
   }
 }

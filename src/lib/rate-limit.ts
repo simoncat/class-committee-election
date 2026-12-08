@@ -6,8 +6,8 @@ export type RateLimitResult =
   | { ok: false; retryAfterSec: number; message: string };
 
 /**
- * Fixed-window counter with lockout after maxAttempts.
- * Buckets must be server-chosen (global or per-target), never client IP headers.
+ * Atomic fixed-window counter with lockout.
+ * Single INSERT ... ON CONFLICT DO UPDATE ... RETURNING (no read-then-write race).
  */
 export async function consumeRateLimit(
   bucket: string,
@@ -17,54 +17,61 @@ export async function consumeRateLimit(
     lockMs: number;
   },
 ): Promise<RateLimitResult> {
-  const now = Date.now();
   const rows = await sql<{
     attempts: number;
-    window_started_at: string;
     locked_until: string | null;
-  }>("select attempts, window_started_at, locked_until from rate_limits where bucket = $1", [
-    bucket,
-  ]);
-
-  if (rows.length === 0) {
-    await sql(
-      "insert into rate_limits (bucket, attempts, window_started_at, locked_until) values ($1, 1, now(), null)",
-      [bucket],
-    );
-    return { ok: true };
-  }
+  }>(
+    `insert into rate_limits (bucket, attempts, window_started_at, locked_until)
+     values ($1, 1, now(), null)
+     on conflict (bucket) do update set
+       attempts = case
+         when rate_limits.locked_until is not null and rate_limits.locked_until > now()
+           then rate_limits.attempts
+         when rate_limits.window_started_at <= now() - ($2::double precision * interval '1 millisecond')
+           or (rate_limits.locked_until is not null and rate_limits.locked_until <= now())
+           then 1
+         else rate_limits.attempts + 1
+       end,
+       window_started_at = case
+         when rate_limits.locked_until is not null and rate_limits.locked_until > now()
+           then rate_limits.window_started_at
+         when rate_limits.window_started_at <= now() - ($2::double precision * interval '1 millisecond')
+           or (rate_limits.locked_until is not null and rate_limits.locked_until <= now())
+           then now()
+         else rate_limits.window_started_at
+       end,
+       locked_until = case
+         when rate_limits.locked_until is not null and rate_limits.locked_until > now()
+           then rate_limits.locked_until
+         when (
+           case
+             when rate_limits.window_started_at <= now() - ($2::double precision * interval '1 millisecond')
+               or (rate_limits.locked_until is not null and rate_limits.locked_until <= now())
+               then 1
+             else rate_limits.attempts + 1
+           end
+         ) > $3
+           then now() + ($4::double precision * interval '1 millisecond')
+         else null
+       end
+     returning attempts, locked_until`,
+    [bucket, opts.windowMs, opts.maxAttempts, opts.lockMs],
+  );
 
   const row = rows[0];
+  if (!row) {
+    return { ok: false, retryAfterSec: 60, message: "暫時無法驗證，請稍後再試" };
+  }
+
+  const now = Date.now();
   const lockedUntil = row.locked_until ? new Date(row.locked_until).getTime() : 0;
-  if (lockedUntil > now) {
-    const retryAfterSec = Math.max(1, Math.ceil((lockedUntil - now) / 1000));
-    return {
-      ok: false,
-      retryAfterSec,
-      message: `嘗試過於頻繁，請 ${retryAfterSec} 秒後再試`,
-    };
-  }
-
-  const windowStart = new Date(row.window_started_at).getTime();
-  let attempts = Number(row.attempts) || 0;
-
-  if (now - windowStart > opts.windowMs || (row.locked_until && lockedUntil <= now)) {
-    attempts = 0;
-    await sql(
-      "update rate_limits set attempts = 0, window_started_at = now(), locked_until = null where bucket = $1",
-      [bucket],
+  if (lockedUntil > now || row.attempts > opts.maxAttempts) {
+    const retryAfterSec = Math.max(
+      1,
+      lockedUntil > now
+        ? Math.ceil((lockedUntil - now) / 1000)
+        : Math.ceil(opts.lockMs / 1000),
     );
-  }
-
-  attempts += 1;
-
-  if (attempts > opts.maxAttempts) {
-    const lockedIso = new Date(now + opts.lockMs).toISOString();
-    await sql(
-      "update rate_limits set attempts = $2, locked_until = $3::timestamptz where bucket = $1",
-      [bucket, attempts, lockedIso],
-    );
-    const retryAfterSec = Math.max(1, Math.ceil(opts.lockMs / 1000));
     return {
       ok: false,
       retryAfterSec,
@@ -72,10 +79,6 @@ export async function consumeRateLimit(
     };
   }
 
-  await sql("update rate_limits set attempts = $2 where bucket = $1", [
-    bucket,
-    attempts,
-  ]);
   return { ok: true };
 }
 
@@ -83,12 +86,12 @@ export async function clearRateLimit(bucket: string): Promise<void> {
   await sql("delete from rate_limits where bucket = $1", [bucket]);
 }
 
-/** Stable bucket id for an attempted vote code (does not trust client IP). */
+/** Per attempted vote-code target (client cannot pick another visitor's bucket). */
 export function voteCodeAttemptBucket(normalizedCode: string): string {
   const key = normalizedCode || "empty";
   const digest = createHash("sha256").update(key).digest("hex").slice(0, 24);
   return `voter-code:${digest}`;
 }
 
-export const ADMIN_LOGIN_BUCKET = "admin-login:global";
-export const VOTER_LOGIN_GLOBAL_BUCKET = "voter-login:global";
+/** Single admin-PIN target (not a shared voter global lock). */
+export const ADMIN_LOGIN_BUCKET = "admin-login:target";

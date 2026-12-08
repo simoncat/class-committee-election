@@ -5,8 +5,15 @@ export type ClientClassmate = {
   name: string;
   code: string;
   preferences: PositionKey[];
-  /** Only present for authenticated admins. */
-  voteCode?: string;
+  /** Admin only: whether a vote-code hash is stored (plaintext never retained). */
+  hasVoteCode?: boolean;
+};
+
+export type IssuedVoteCode = {
+  id: number;
+  name: string;
+  code: string;
+  voteCode: string;
 };
 
 export type ClientVoter = {
